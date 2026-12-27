@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace ScriptManager.Core.Models;
@@ -189,6 +190,10 @@ public sealed class SchedulingSettings
     /// <summary>The last scheduled slot that fired, "yyyy-MM-ddTHH:mm" local time, so a slot never runs twice.</summary>
     public string? LastFiredSlot { get; set; }
 
+    /// <summary>Schedule settings saved by a newer version, written back unchanged.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
+
     public SchedulingSettings Clone() => new()
     {
         Groups = Groups?.Select(g => g.Clone()).ToList() ?? [],
@@ -206,7 +211,8 @@ public sealed class SchedulingSettings
         PowerActionCountdownSeconds = PowerActionCountdownSeconds,
         ExitAppOnQueueSuccess = ExitAppOnQueueSuccess,
         KeepAwakeWhileRunning = KeepAwakeWhileRunning,
-        LastFiredSlot = LastFiredSlot
+        LastFiredSlot = LastFiredSlot,
+        UnknownFields = UnknownFields is null ? null : new(UnknownFields)
     };
 
     public bool ShouldStartPowerCountdown(bool isAutomatic, bool wasCancelled, int ranItemCount) =>

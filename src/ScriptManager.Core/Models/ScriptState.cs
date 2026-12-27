@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace ScriptManager.Core.Models;
@@ -225,8 +226,13 @@ public sealed class AppState : IJsonOnDeserialized
     /// <summary>Push channels and when to notify after runs.</summary>
     public NotificationSettings Notification { get; set; } = new();
 
+    /// <summary>Settings saved by a newer version, written back unchanged so running an older build does not lose them.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnknownFields { get; set; }
+
     public void CopyFrom(AppState source)
     {
+        UnknownFields = source.UnknownFields is null ? null : new(source.UnknownFields);
         ThemePreference = source.ThemePreference;
         LanguagePreference = string.IsNullOrWhiteSpace(source.LanguagePreference) ? "System" : source.LanguagePreference;
         ChildSessionWidth = source.ChildSessionWidth;
