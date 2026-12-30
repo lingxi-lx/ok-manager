@@ -131,6 +131,16 @@ public sealed class AppState : IJsonOnDeserialized
     {
         Scheduling ??= new SchedulingSettings();
         Scheduling.Times ??= [];
+
+        // Missing legacy fields have defaults, but null entries cannot be migrated or run.
+        static bool InvalidTimes(List<ScheduledRunTime>? times) =>
+            times is null || times.Any(t => t?.Tasks is null);
+        if (InvalidTimes(Scheduling.Times) || Scheduling.Groups is null ||
+            Scheduling.Groups.Any(g => g is null || g.Steps is null || g.Steps.Any(step => step is null) ||
+                (g.Mode == PlanMode.Legacy && (g.ProjectIds is null || g.ProjectIds.Any(id => id is null))) ||
+                InvalidTimes(g.Times) || InvalidTimes(g.InactiveTimes)))
+            throw new JsonException("Invalid schedule entry.");
+
         if (Scheduling.Times.Any(t => t.ActiveTimeOfDay.HasValue))
             QueueAutoRunMode = QueueAutoRunMode.Never;
     }
