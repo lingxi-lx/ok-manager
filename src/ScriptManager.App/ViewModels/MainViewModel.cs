@@ -286,7 +286,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 AppState.LastExitedAfterQueueLogicalDate = null;
                 _ = StateStore.SaveAsync(AppState);
             }
-            if (GroupSchedulePlanner.InitializeCatchUp(AppState.Scheduling, DateTime.Now))
+            if (GroupSchedulePlanner.InitializeCatchUp(AppState.Scheduling, DateTime.Now) || SchedulingVm.StateMigrated)
                 _ = StateStore.SaveAsync(AppState);
             ApplyManifestsOnce(manifestResult);
 
@@ -1115,6 +1115,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             _activeQueueVisitedIds = visited;
             QueueVm.IsQueueRunning = true;
+            if (flows is null && scheduledSlot.HasValue) _startingPlans = null;
         }
         if (AppState.Scheduling.KeepAwakeWhileRunning)
             _queueKeepAwake ??= new KeepAwakeHold("queue");
@@ -2488,6 +2489,19 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>Simple mode: run the queue as Start Queue would, with whatever it holds now.</summary>
+    private async Task StartScheduledQueueAsync(DateTime slot)
+    {
+        var starting = new object();
+        _startingPlans = starting;
+        try { await RunQueueAsync(isAutomatic: true, scheduledSlot: slot); }
+        catch (Exception ex) { _logHub.LogError("system", ex.Message, Loc.Get("Sched_Title")); }
+        finally
+        {
+            if (_startingPlans == starting) _startingPlans = null;
+        }
+    }
+
     private Task EvaluateQueueTriggerAsync()
     {
         var mode = AppState.QueueStartMode;
@@ -2579,15 +2593,18 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             var dueText = batch.Label;
             var day = DailyResetSchedule.GetLogicalDate(DateTimeOffset.Now, AppState.DailyResetHour);
             var known = ScriptsVm.Scripts.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var flows = batch.BuildFlows(batch.DoneBy(CompletedProjects, DateTimeOffset.Now, AppState.DailyResetHour),
-                known.Contains);
-            var skippedCompleted = flows.Count == 0 && batch.BuildFlows(_ => false, known.Contains).Count > 0;
+            var flows = batch.UsesQueue ? [] : batch.BuildFlows(
+                batch.DoneBy(CompletedProjects, DateTimeOffset.Now, AppState.DailyResetHour), known.Contains);
+            var empty = batch.UsesQueue ? !ScriptsVm.Scripts.Any(x => x.IsInQueue) : flows.Count == 0;
+            var skippedCompleted = empty && !batch.UsesQueue && batch.BuildFlows(_ => false, known.Contains).Count > 0;
+            // Only plans can join plans that are already running.
+            var append = batch.UsesQueue ? null : _appendPlans;
             batch.MarkFired();
-            if (flows.Count == 0 || stopped || QueueVm.IsStopping || QueueVm.IsSingleRunActive ||
-                (_appendPlans is null && (QueueVm.IsQueueRunning || ScriptsVm.Scripts.Any(x => x.IsBusy || x.IsRunning))))
+            if (empty || stopped || QueueVm.IsStopping || QueueVm.IsSingleRunActive ||
+                (append is null && (QueueVm.IsQueueRunning || ScriptsVm.Scripts.Any(x => x.IsBusy || x.IsRunning))))
             {
                 await StateStore.SaveAsync(AppState);
-                var reason = flows.Count > 0 ? "Sched_SkippedBusyLog" :
+                var reason = !empty ? "Sched_SkippedBusyLog" :
                     skippedCompleted ? "Sched_SkippedDoneLog" : "Sched_SkippedEmptyLog";
                 _logHub.LogInfo("system", Loc.Format(reason, dueText), Loc.Get("Common_System"));
                 return;
@@ -2597,7 +2614,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             var save = StateStore.SaveAsync(AppState);
             _logHub.LogInfo("system", Loc.Format(batch.IsCatchUp ? "Sched_CatchUpLog" : "Sched_TriggeredLog", dueText), Loc.Get("Common_System"));
             ReleasePreRunKeepAwake();
-            if (_appendPlans is { } append) append(flows, batch.Slot, dueText);
+            if (batch.UsesQueue) _ = StartScheduledQueueAsync(batch.Slot);
+            else if (append is not null) append(flows, batch.Slot, dueText);
             else _ = StartPlansAsync(flows, batch.Slot, dueText);
             await save;
         }

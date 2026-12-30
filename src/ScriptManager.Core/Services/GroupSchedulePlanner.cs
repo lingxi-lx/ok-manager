@@ -14,6 +14,9 @@ public sealed record ScheduledBatch(DateTime Slot, IReadOnlyList<ScheduleGroup> 
     /// <summary>True when at least one plan starts later than its planned minute.</summary>
     public bool IsCatchUp { get; init; }
 
+    /// <summary>Start the queue with its current projects, order and tasks. There are no flows to build.</summary>
+    public bool UsesQueue => Groups.Any(plan => plan.UsesQueue);
+
     public DateTime SlotOf(ScheduleGroup plan) =>
         Slots is not null && Slots.TryGetValue(plan, out var slot) ? slot : Slot;
 
@@ -112,11 +115,12 @@ public static class GroupSchedulePlanner
         // Ticks may arrive seconds late, so everything compares whole minutes.
         var minute = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Kind);
         var due = new Dictionary<ScheduleGroup, DateTime>();
-        foreach (var plan in settings.Groups)
+        foreach (var plan in settings.ActivePlans())
         {
             var isDueNow = plan.ActiveTimes().Any(t =>
                 t.ActiveTimeOfDay == minute.TimeOfDay && t.Days.Contains(minute.DayOfWeek) &&
-                t.LastFiredSlot != ScheduledRunPlanner.FormatSlot(minute));
+                t.LastFiredSlot != ScheduledRunPlanner.FormatSlot(minute)) &&
+                !(plan.UsesQueue && Marks(settings, plan).Contains(ScheduledRunPlanner.FormatSlot(minute)));
             if (isDueNow) due[plan] = minute;
             else if (FindMissed(settings, plan, minute) is { } missed) due[plan] = missed;
         }
@@ -135,10 +139,10 @@ public static class GroupSchedulePlanner
     {
         if (!settings.CatchUpMissed || ScheduledRunPlanner.TryParseSlot(settings.CatchUpSince) is not { } settled)
             return null;
-        foreach (var time in plan.Times)
+        foreach (var mark in Marks(settings, plan))
         {
             // Ignore a mark from the future, left behind by a clock that was set wrong.
-            if (ScheduledRunPlanner.TryParseSlot(time.LastFiredSlot) is { } fired && fired > settled && fired <= minute)
+            if (ScheduledRunPlanner.TryParseSlot(mark) is { } fired && fired > settled && fired <= minute)
                 settled = fired;
         }
 
@@ -147,6 +151,13 @@ public static class GroupSchedulePlanner
         return plan.ActiveTimes().SelectMany(t => ScheduledRunPlanner.Occurrences(t, from, minute))
             .Select(slot => (DateTime?)slot).Max();
     }
+
+    /// <summary>
+    /// When a plan last started. For the queue the saved plans count too: an older build, which knows no
+    /// simple mode, may have run them in the meantime.
+    /// </summary>
+    private static IEnumerable<string?> Marks(SchedulingSettings settings, ScheduleGroup plan) =>
+        (plan.UsesQueue ? plan.Times.Concat(settings.Groups.SelectMany(g => g.Times)) : plan.Times).Select(t => t.LastFiredSlot);
 
     public static bool IsFinalSlot(SchedulingSettings settings, DateTime slot) =>
         !settings.ActiveTimes().Any(t => ScheduledRunPlanner.Occurrences(t, slot, slot.Date.AddDays(1).AddTicks(-1)).Any());

@@ -71,6 +71,7 @@ public sealed class AutoStartAndQueueAutoRunTests
         // Known plan settings still load as usual next to unknown ones, including the catch-up rules.
         Assert.Equal("09:30", saved["Scheduling"]!["Groups"]![0]!["Times"]![0]!["Time"]!.GetValue<string>());
         Assert.Equal(["NewerPlans"], state.Scheduling.UnknownFields!.Keys);
+        state.Scheduling.AdvancedMode = true;
         Assert.Equal(new DateTime(2026, 12, 27, 9, 30, 0),
             GroupSchedulePlanner.FindDue(state.Scheduling, new DateTime(2026, 12, 27, 15, 30, 0))?.Slot);
         Assert.Null(GroupSchedulePlanner.FindDue(state.Scheduling, new DateTime(2026, 12, 27, 15, 31, 0)));
