@@ -3,6 +3,13 @@
 Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies the section of the
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
+## v0.1.68 (2026-12-31)
+
+- Added OK-HBR for the Chinese PC version of Heaven Burns Red. Install or update it from GitHub or MirrorChyan. The queue defaults to one-click dailies.
+- Before the first run, open the game through the Bilibili launcher, reach the home screen and let OK-HBR connect once. Keep the game visible in the foreground at 16:9 in its session.
+- Fixed a startup issue that could overwrite saved settings with defaults when OK-Manager could not read `state.json` (#160).
+- Fixed opening the NKAS interface by using its `start_nkas.bat` launcher (#164).
+
 ## v0.1.67 (2026-12-30)
 - The Task plans page has a new **Advanced mode** switch. It is off by default for everyone, including existing users who already had several plans. With it off you only choose one daily start time. At that time, or when catching up, OK-Manager runs the project queue as it is then: its projects, order, tasks and parallel settings.
 - Your earlier plans, times and steps are all kept, but they do not run or wake the PC while advanced mode is off. To keep using them, turn on **Advanced mode** on the Task plans page. It then stays on after a restart, and switching back and forth loses neither set of settings.
