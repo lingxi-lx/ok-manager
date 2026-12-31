@@ -874,7 +874,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             await dialogClosed;
             return InstallResult.Success;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested && ex.InnerException is not GitCheckoutRecoveryException)
         {
             item.RefreshInstallStatus();
             item.ProgressPercent = 0;
@@ -898,11 +898,12 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             // Keep the window open showing the error until the user closes it (interactive runs only).
             dialog?.Fail(safeMessage);
             await dialogClosed;
-            return InstallResult.Failed(safeMessage);
+            return InstallResult.Failed(safeMessage, ex, ct);
         }
     }
 
-    private async Task RunPreQueueAutoUpdatesAsync(IReadOnlyList<ScriptItemViewModel> initialQueued, CancellationToken ct)
+    private async Task RunPreQueueAutoUpdatesAsync(IReadOnlyList<ScriptItemViewModel> initialQueued,
+        QueueGitFailures blockedUpdates, CancellationToken ct)
     {
         var targets = initialQueued
             .Where(s => s.CanDownload && s.AutoUpdateBeforeQueue && !s.IsRunning && !s.IsBusy)
@@ -917,6 +918,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 if (ct.IsCancellationRequested)
                     break;
 
+                if (blockedUpdates.ErrorFor(script) is not null) continue;
                 QueueVm.QueueStatusText = Loc.Format("Main_QueueCheckingUpdate", script.Name);
                 // A previous check can leave HasUpdate set. Only a successful check in this queue may install.
                 using (var check = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -937,7 +939,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 {
                     QueueVm.QueueStatusText = Loc.Format("Main_QueueUpdating", script.Name);
                     var result = await InstallOrUpdateCoreAsync(script, dialog: null, Task.CompletedTask, ct);
-                    if (!result.Succeeded && !result.Cancelled)
+                    if (blockedUpdates.Record(script, result))
+                    {
+                        _logHub.LogError(script.Id, $"队列前自动更新失败（{result.Error}），跳过该项目本次运行。", "队列");
+                    }
+                    else if (!result.Succeeded && !result.Cancelled)
                     {
                         _logHub.LogWarning(script.Id, $"队列前自动更新失败（{result.Error}），继续使用当前版本运行。", "队列");
                         if (script.IsInstalled)
@@ -1160,22 +1166,19 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 _logHub.LogWarning(script.Id, script.EmulatorSelectionHint, "队列");
             }
 
-            if (flows is null) await RunPreQueueAutoUpdatesAsync(initialQueued, ct);
+            // Scoped to this queue, including overlapping plan slots. A future run checks again.
+            var blockedUpdates = new QueueGitFailures();
+            if (flows is null) await RunPreQueueAutoUpdatesAsync(initialQueued, blockedUpdates, ct);
             if (!single)
                 QueueVm.QueueStatusText = Loc.Format("Main_QueueRunningCount", initialQueued.Count);
 
             IReadOnlyList<ScriptItemViewModel> PendingInCardOrder() =>
                 ScriptsVm.Scripts.Where(s => (scheduledIds?.Contains(s.Id) ?? s.IsInQueue) && !visited.Contains(s.Id)).ToList();
 
-            static QueueEnvironment Environments(ScriptItemViewModel script) =>
-                script.CanStart && script.HasValidTask
-                    ? ParallelQueue.RequiredEnvironments(script.ResolveExecutionTargets())
-                    : QueueEnvironment.None;
-
             IReadOnlyList<ScriptItemViewModel> NextEmulatorProjects() => parallelPhase
                 ? PendingInCardOrder().Where(s =>
                 {
-                    var required = Environments(s);
+                    var required = blockedUpdates.EnvironmentsFor(s);
                     return required.HasFlag(QueueEnvironment.Emulator) && ParallelQueue.Includes(parallel, required);
                 }).Take(1).ToList()
                 : GetRemainingQueuedScripts(visited, usedChildSession, scheduledIds);
@@ -1222,7 +1225,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             {
                 visited.Add(script.Id);
                 var marchTask = script.March7thTaskId is null ? null : option ?? script.March7thTaskId;
-                if (script.CanStart && marchTask is not null)
+                var updateError = blockedUpdates.ErrorFor(script);
+                if (updateError is null && script.CanStart && marchTask is not null)
                 {
                     try
                     {
@@ -1244,10 +1248,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 var invalidTask = choice is null || choice.MissingValue is not null
                     ? Loc.Format("Scripts_MissingTask", option ?? choice?.MissingValue ?? "")
                     : script.AccountErrorFor(marchTask);
-                if (!script.CanStart)
+                if (updateError is not null || !script.CanStart)
                 {
                     SetQueueStatus(script, QueueItemStatus.Failed);
-                    script.StatusMessage = script.IsInstalled ? Loc.Get("Main_QueueSkipBusy") : Loc.Get("Main_QueueSkipNotInstalled");
+                    script.StatusMessage = updateError ?? (script.IsInstalled ? Loc.Get("Main_QueueSkipBusy") : Loc.Get("Main_QueueSkipNotInstalled"));
                     failed = true;
                     var now = DateTimeOffset.Now;
                     runItems.Add(new RunHistoryItem
@@ -1573,7 +1577,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                             async p =>
                             {
                                 var item = projects[p.Id];
-                                await RunPreQueueAutoUpdatesAsync([item], ct);
+                                await RunPreQueueAutoUpdatesAsync([item], blockedUpdates, ct);
                                 if (ct.IsCancellationRequested) return;
                                 try { await RunProjectAsync(item, p.Option, devices[p.Id]); }
                                 finally { ShowParallelProgress(); }
@@ -1620,7 +1624,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             else if (parallelPhase)
             {
                 _logHub.LogInfo("system", $"本次队列启用并行执行（{parallel}）。", "队列");
-                await ParallelQueue.RunAsync(parallel, PendingInCardOrder, Environments, async script =>
+                await ParallelQueue.RunAsync(parallel, PendingInCardOrder, blockedUpdates.EnvironmentsFor, async script =>
                 {
                     try { await RunProjectAsync(script); }
                     finally { ShowParallelProgress(); }
