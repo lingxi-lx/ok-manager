@@ -2,7 +2,9 @@ using System.Collections.Concurrent;
 
 namespace ScriptManager.Core.Services;
 
-public sealed record PlannedProject(string Id, string? Option);
+/// <param name="Option">Task key, or null for the task on the project card.</param>
+/// <param name="Target">A <see cref="Models.PlanTarget"/> key, or null for the targets on the project card.</param>
+public sealed record PlannedProject(string Id, string? Option, string? Target = null);
 
 public sealed record PlanFlow(string Name, IReadOnlyList<IReadOnlyList<PlannedProject>> Steps, bool SkipCompleted = false)
 {

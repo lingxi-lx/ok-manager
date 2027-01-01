@@ -536,8 +536,53 @@ public partial class ScriptItemViewModel : ViewModelBase
         }
     }
 
-    public IReadOnlyList<ExecutionTarget> ResolveExecutionTargets()
+    /// <summary>The places a task plan can choose for this project instead of the targets on its card.</summary>
+    public IEnumerable<PlanOption> PlanTargetOptions
     {
+        get
+        {
+            if (SupportsDesktop)
+                yield return new(PlanTarget.MainDesktop, FormatDesktopTargetLabel(ExecutionSessionMode.MainDesktop, UsesPcClientLabel));
+            if (SupportsChildSession)
+                yield return new(PlanTarget.ChildSession, FormatDesktopTargetLabel(ExecutionSessionMode.ChildSession, UsesPcClientLabel));
+            if (!SupportsEmulator) yield break;
+            foreach (var option in EmulatorTargetOptions)
+                yield return new(PlanTarget.Emulator(option.InstanceKey), option.DisplayName);
+        }
+    }
+
+    /// <summary>Emulator instances to reserve for a run, with the card's selection when the plan sets no target.</summary>
+    public IReadOnlyList<string> EmulatorKeysFor(string? planTarget) =>
+        planTarget is null ? _savedEmulatorInstanceKeys
+        : PlanTarget.EmulatorKey(planTarget) is { } key ? [key] : [];
+
+    public string TargetSummaryFor(string? planTarget) =>
+        planTarget is null ? TargetSummaryText
+        : ResolveExecutionTargets(planTarget) is [var target] ? target.ShortDisplayName
+        : Loc.Format("Plan_TargetMissingLabel", PlanTarget.EmulatorKey(planTarget) ?? planTarget);
+
+    /// <summary>Resize for a run, never larger than the child session it is planned to run in.</summary>
+    public GameResolution? QueueResizeFor(string? planTarget) => planTarget == PlanTarget.ChildSession
+        ? GameResolution.ClampToMax(QueueResize, _childSessionMaxResolution)
+        : QueueResize;
+
+    /// <param name="planTarget">
+    /// A <see cref="PlanTarget"/> key that replaces the card's selection. Nothing is returned when that place is
+    /// not available, so the run fails visibly instead of starting somewhere the user did not choose.
+    /// </param>
+    public IReadOnlyList<ExecutionTarget> ResolveExecutionTargets(string? planTarget = null)
+    {
+        if (planTarget is not null)
+        {
+            if (planTarget == PlanTarget.MainDesktop && SupportsDesktop)
+                return [ExecutionTarget.Desktop(ExecutionSessionMode.MainDesktop, isPcClient: UsesPcClientLabel)];
+            if (planTarget == PlanTarget.ChildSession && SupportsChildSession)
+                return [ExecutionTarget.Desktop(ExecutionSessionMode.ChildSession, isPcClient: UsesPcClientLabel)];
+            return SupportsEmulator && PlanTarget.EmulatorKey(planTarget) is { } key &&
+                EmulatorTargetOptions.FirstOrDefault(o => string.Equals(o.InstanceKey, key, StringComparison.OrdinalIgnoreCase)) is { } planned
+                ? [ExecutionTarget.Emulator(planned.Info)] : [];
+        }
+
         var list = new List<ExecutionTarget>();
         if (DesktopTargetEnabled)
         {
@@ -556,12 +601,13 @@ public partial class ScriptItemViewModel : ViewModelBase
         return list;
     }
 
-    public bool HasCompleteEmulatorSelection(IReadOnlyList<ExecutionTarget> targets, IReadOnlyList<string>? reserved)
+    public bool HasCompleteEmulatorSelection(IReadOnlyList<ExecutionTarget> targets, IReadOnlyList<string>? reserved,
+        string? planTarget = null)
     {
         if (!SupportsEmulator) return true;
         var available = targets.Where(t => t.Kind == ExecutionTargetKind.Emulator)
             .Select(t => t.EmulatorInstance!.InstanceKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return available.SetEquals(_savedEmulatorInstanceKeys) && (reserved is null || available.SetEquals(reserved));
+        return available.SetEquals(EmulatorKeysFor(planTarget)) && (reserved is null || available.SetEquals(reserved));
     }
 
     public void SyncEmulatorInstances(IReadOnlyList<EmulatorInstanceInfo> instances)

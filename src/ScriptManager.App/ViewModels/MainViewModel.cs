@@ -462,7 +462,16 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 AboutVm.ApplyDiscoveredUpdate(update);
             }
         };
-        EmulatorVm.InstancesUpdated += instances => ScriptsVm.SyncEmulatorInstances(instances);
+        var knownEmulators = Array.Empty<string>();
+        EmulatorVm.InstancesUpdated += instances =>
+        {
+            ScriptsVm.SyncEmulatorInstances(instances);
+            // Plans list the instances as run targets. Status changes leave the list alone.
+            var keys = instances.Select(i => i.InstanceKey).ToArray();
+            if (keys.SequenceEqual(knownEmulators)) return;
+            knownEmulators = keys;
+            if (IsSchedulingSelected) SchedulingVm.RefreshMembers();
+        };
         ScriptsVm.ProjectAdded += script =>
         {
             LogsVm.EnsureScriptFilter(script.Id);
@@ -1097,7 +1106,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             }
         }
 
-        if (HasRemainingChildSessionTarget(initialQueued) &&
+        if ((flows is null ? HasRemainingChildSessionTarget(initialQueued) : FirstChildSessionProject(flows) is not null) &&
             !await ConfirmMuMuBeforeChildSessionLogonAsync(isAutomatic))
         {
             _runOnly = null;
@@ -1138,6 +1147,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var queueStartedAt = DateTimeOffset.Now;
         var liveEntry = new RunHistoryEntry { IsQueueRun = !single, StartedAt = queueStartedAt };
         var runItems = liveEntry.Items;
+        var plannedTargets = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         // Keep the live rows visible until the persisted entry reaches ReportsVm, even
         // when a later slot starts while this queue is saving its history.
         if (!single) _pendingQueueHistory.Add(liveEntry);
@@ -1160,7 +1170,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 await EmulatorVm.EnsureScannedAsync();
 
             // Warn before any downloads. Resolve again at dispatch so the picker can still fix a pending item.
-            foreach (var script in initialQueued.Where(s => s.NeedsEmulatorSelection))
+            foreach (var script in initialQueued.Where(s => s.NeedsEmulatorSelection && (flows is null ||
+                flows.SelectMany(flow => flow.Projects).Any(p => p.Target is null && p.Id.Equals(s.Id, StringComparison.OrdinalIgnoreCase)))))
             {
                 StatusBarText = script.EmulatorSelectionHint;
                 _logHub.LogWarning(script.Id, script.EmulatorSelectionHint, "队列");
@@ -1221,7 +1232,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             }
 
             async Task RunProjectAsync(ScriptItemViewModel script, string? option = null,
-                IReadOnlyList<string>? reservedDevices = null)
+                IReadOnlyList<string>? reservedDevices = null, string? planTarget = null)
             {
                 visited.Add(script.Id);
                 var marchTask = script.March7thTaskId is null ? null : option ?? script.March7thTaskId;
@@ -1258,7 +1269,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     {
                         ScriptId = script.Id,
                         ScriptName = script.Name,
-                        TargetName = script.TargetSummaryText,
+                        TargetName = script.TargetSummaryFor(planTarget),
                         TaskName = taskName,
                         March7thAccountKey = script.March7thAccountKey,
                         StartedAt = now,
@@ -1270,10 +1281,12 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     return;
                 }
 
-                var targets = script.ResolveExecutionTargets();
+                var targets = script.ResolveExecutionTargets(planTarget);
+                if (planTarget is not null && targets.Count == 0)
+                    invalidTask ??= Loc.Get("Plan_TargetMissing");
                 // A rescan can lose a saved target, or the card can change while waiting for locks.
                 // Never count a subset as the full attempt or start an unreserved device.
-                if (!single && !script.HasCompleteEmulatorSelection(targets, reservedDevices))
+                if (!single && !script.HasCompleteEmulatorSelection(targets, reservedDevices, planTarget))
                     invalidTask ??= Loc.Get("Plan_TargetsChanged");
                 if (invalidTask is not null || targets.Count == 0)
                 {
@@ -1288,7 +1301,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     {
                         ScriptId = script.Id,
                         ScriptName = script.Name,
-                        TargetName = targets.Count == 0 ? Loc.Get("Main_TargetUnselected") : script.TargetSummaryText,
+                        TargetName = targets.Count == 0 && planTarget is null ? Loc.Get("Main_TargetUnselected") : script.TargetSummaryFor(planTarget),
                         TaskName = taskName,
                         March7thAccountKey = script.March7thAccountKey,
                         StartedAt = now,
@@ -1310,7 +1323,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         $"MXU 中没有设置「启动后自动执行的实例」，本次运行第一个实例「{fallbackInstance}」。可在项目卡片上选择要运行的实例。", "队列");
                     instance = fallbackInstance;
                 }
-                var resize = script.QueueResize;
+                var resize = script.QueueResizeFor(planTarget);
                 var taskText = task is not null
                     ? resize is null ? Loc.Format("Main_QueueTaskPart", task.ClassName) : Loc.Format("Main_QueueTaskResizePart", task.ClassName, resize)
                     : (instance ?? (marchTask is null ? null : choice.Label)) is { } label ? Loc.Format("Main_QueueTaskPart", label) : string.Empty;
@@ -1335,7 +1348,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 script.RunState = ScriptRunState.Running;
                 // Optional "project started" push (off by default); not awaited so the run is not delayed.
                 _ = _notificationService.NotifyProjectStartAsync(
-                    script.Name, script.TargetSummaryText, taskName, isQueueRun: !single, DateTimeOffset.Now);
+                    script.Name, script.TargetSummaryFor(planTarget), taskName, isQueueRun: !single, DateTimeOffset.Now);
 
                 var scriptFailed = false;
                 var scriptCancelled = false;
@@ -1551,6 +1564,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     {
                         var projects = ScriptsVm.Scripts.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
                         var items = batch.SelectMany(flow => flow.Projects).Select(p => projects[p.Id]).Distinct().ToList();
+                        foreach (var planned in batch.SelectMany(flow => flow.Projects))
+                            plannedTargets.TryAdd(planned.Id, planned.Target);
                         foreach (var item in items)
                         {
                             scheduledIds!.Add(item.Id);
@@ -1560,26 +1575,26 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         try
                         {
                             if (items.Any(p => p.SupportsEmulator)) await EmulatorVm.EnsureScannedAsync();
-                            if (HasRemainingChildSessionTarget(items) && !_childController.IsAgentConnected &&
+                            if (FirstChildSessionProject(batch) is { } child && !_childController.IsAgentConnected &&
                                 childSessionLoginFailure is null && childSessionLoginCancelReason is null)
                             {
-                                var child = items.First(HasChildSessionTarget);
                                 if (!await ConnectBeforeEmulatorsAsync(child) && !ct.IsCancellationRequested)
                                     childSessionLoginFailure ??= childSessionLoginCancelReason ?? Loc.Get("Main_ExecFailed");
                             }
                         }
                         finally { prepare.Release(); }
 
-                        var devices = items.ToDictionary(item => item.Id,
-                            item => item.SelectedEmulatorInstanceKeys.ToArray(), StringComparer.OrdinalIgnoreCase);
+                        // Keyed by entry: one plan can run the same project on different devices.
+                        var devices = batch.SelectMany(flow => flow.Projects).Distinct()
+                            .ToDictionary(p => p, p => projects[p.Id].EmulatorKeysFor(p.Target).ToArray());
                         await dispatcher.RunAsync(batch,
-                            p => devices[p.Id],
+                            p => devices[p],
                             async p =>
                             {
                                 var item = projects[p.Id];
                                 await RunPreQueueAutoUpdatesAsync([item], blockedUpdates, ct);
                                 if (ct.IsCancellationRequested) return;
-                                try { await RunProjectAsync(item, p.Option, devices[p.Id]); }
+                                try { await RunProjectAsync(item, p.Option, devices[p], p.Target); }
                                 finally { ShowParallelProgress(); }
                             }, ct);
                     }
@@ -1657,7 +1672,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         {
                             ScriptId = pending.Id,
                             ScriptName = pending.Name,
-                            TargetName = pending.TargetSummaryText,
+                            TargetName = pending.TargetSummaryFor(plannedTargets.GetValueOrDefault(pending.Id)),
                             TaskName = pending.QueueTaskName,
                             March7thAccountKey = pending.March7thAccountKey,
                             StartedAt = now,
@@ -2011,8 +2026,14 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         return null;
     }
 
-    private static bool HasChildSessionTarget(ScriptItemViewModel script)
-        => script.ResolveExecutionTargets().Any(t =>
+    /// <summary>The first planned project that will run in the child session, by its plan or else by its card.</summary>
+    private ScriptItemViewModel? FirstChildSessionProject(IEnumerable<PlanFlow> flows) =>
+        flows.SelectMany(flow => flow.Projects)
+            .Select(p => (p.Target, Script: ScriptsVm.Scripts.FirstOrDefault(s => s.Id.Equals(p.Id, StringComparison.OrdinalIgnoreCase))))
+            .FirstOrDefault(p => p.Script is { CanStart: true } && HasChildSessionTarget(p.Script, p.Target)).Script;
+
+    private static bool HasChildSessionTarget(ScriptItemViewModel script, string? planTarget = null)
+        => script.ResolveExecutionTargets(planTarget).Any(t =>
             t.Kind == ExecutionTargetKind.Desktop && t.SessionMode == ExecutionSessionMode.ChildSession);
 
     private static bool HasRemainingChildSessionTarget(IReadOnlyList<ScriptItemViewModel> remainingQueued)
