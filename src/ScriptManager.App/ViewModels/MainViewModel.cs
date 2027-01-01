@@ -1243,7 +1243,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     {
                         if (marchTask != March7thTaskService.DefaultId)
                             await script.RefreshMarch7thTasksAsync().WaitAsync(ct);
-                        if (script.NeedsMarch7thAccounts)
+                        if (!script.UsesMarch7thAdb(planTarget) && script.NeedsMarch7thAccounts)
                             await script.RefreshMarch7thAccountsAsync().WaitAsync(ct);
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1258,7 +1258,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 var taskName = choice?.Task?.ClassName ?? choice?.Instance ?? marchTask ?? choice?.MissingValue;
                 var invalidTask = choice is null || choice.MissingValue is not null
                     ? Loc.Format("Scripts_MissingTask", option ?? choice?.MissingValue ?? "")
-                    : script.AccountErrorFor(marchTask);
+                    : script.March7thErrorFor(marchTask, planTarget);
                 if (updateError is not null || !script.CanStart)
                 {
                     SetQueueStatus(script, QueueItemStatus.Failed);
@@ -1271,7 +1271,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         ScriptName = script.Name,
                         TargetName = script.TargetSummaryFor(planTarget),
                         TaskName = taskName,
-                        March7thAccountKey = script.March7thAccountKey,
+                        March7thAccountKey = script.March7thAccountKeyFor(planTarget),
                         StartedAt = now,
                         EndedAt = now,
                         Status = RunHistoryItemStatus.Failed,
@@ -1303,7 +1303,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         ScriptName = script.Name,
                         TargetName = targets.Count == 0 && planTarget is null ? Loc.Get("Main_TargetUnselected") : script.TargetSummaryFor(planTarget),
                         TaskName = taskName,
-                        March7thAccountKey = script.March7thAccountKey,
+                        March7thAccountKey = script.March7thAccountKeyFor(planTarget),
                         StartedAt = now,
                         EndedAt = now,
                         Status = RunHistoryItemStatus.Failed,
@@ -1329,7 +1329,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     : (instance ?? (marchTask is null ? null : choice.Label)) is { } label ? Loc.Format("Main_QueueTaskPart", label) : string.Empty;
                 var runManifest = ManifestService.CreateQueueRunManifest(
                     script.Manifest, marchTask, selectedOkScriptTask: task is not null,
-                    march7thAccount: script.March7thAccount);
+                    march7thAccount: script.UsesMarch7thAdb(planTarget) ? null : script.March7thAccount);
                 BetterGiOneDragonService.PrepareQueueExit(runManifest, script.InstallDirectory, instance, _logHub);
                 // ok-script: run the chosen task in console mode and exit when it is done.
                 // MaaFramework (MXU / MFAAvalonia): run the chosen instance instead of the auto-run one.
@@ -1488,7 +1488,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                         ScriptName = script.Name,
                         TargetName = target.ShortDisplayName,
                         TaskName = taskName,
-                        March7thAccountKey = script.March7thAccountKey,
+                        March7thAccountKey = script.March7thAccountKeyFor(planTarget),
                         StartedAt = targetStartedAt,
                         EndedAt = targetEndedAt,
                         Status = itemStatus,

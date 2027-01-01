@@ -144,8 +144,7 @@ public partial class ScriptItemViewModel : ViewModelBase
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList() ?? new List<string>();
 
-        // Both adapters already use their saved connection on the desktop. BAAH runs
-        // one config, so only one explicit device can replace that connection.
+        // Do not silently choose a device for an ambiguous saved March 7th selection.
         if (IsBaah && _savedEmulatorInstanceKeys.Count > 1)
             _savedEmulatorInstanceKeys.RemoveRange(1, _savedEmulatorInstanceKeys.Count - 1);
         if (UsesSavedDesktopConnection && _savedEmulatorInstanceKeys.Count > 0)
@@ -379,8 +378,9 @@ public partial class ScriptItemViewModel : ViewModelBase
     public bool SupportsChildSession => Manifest.SupportsDesktop && Manifest.SupportsChildSession && _isChildSessionSupportedBySystem;
     private bool IsBaah => Manifest.AppAdapter == ScriptAppAdapter.Baah;
     private bool UsesPcClientLabel => SupportsEmulator && !IsBaah;
-    private bool UsesSavedDesktopConnection => Manifest.AppAdapter is ScriptAppAdapter.M9a or ScriptAppAdapter.Baah;
-    public string EmulatorPickerLabel => Loc.Get(IsBaah ? "Baah_Emulator" : "Scripts_EmulatorInstancesMulti");
+    private bool SingleEmulator => IsBaah || IsMarch7th;
+    private bool UsesSavedDesktopConnection => SingleEmulator || Manifest.AppAdapter == ScriptAppAdapter.M9a;
+    public string EmulatorPickerLabel => Loc.Get(SingleEmulator ? "Baah_Emulator" : "Scripts_EmulatorInstancesMulti");
     public string DesktopPickerLabel => Loc.Get(IsBaah ? "Baah_SavedConnection" : "Scripts_DesktopSessionSingle");
     public string MainDesktopLabel => Loc.Get(IsBaah ? "Common_MainDesktop" : "Scripts_PcClientMainDesktop");
     public bool SupportsEmulator => Manifest.SupportsEmulator;
@@ -623,6 +623,7 @@ public partial class ScriptItemViewModel : ViewModelBase
 
             foreach (var info in instances)
             {
+                if (IsMarch7th && info.Type != EmulatorType.MuMu) continue;
                 incomingKeys.Add(info.InstanceKey);
                 if (existingByKey.TryGetValue(info.InstanceKey, out var existing))
                 {
@@ -666,7 +667,7 @@ public partial class ScriptItemViewModel : ViewModelBase
         {
             if (UsesSavedDesktopConnection)
                 _desktopTargetEnabled = false;
-            if (IsBaah)
+            if (SingleEmulator)
             {
                 _isUpdatingTargets = true;
                 try
@@ -691,6 +692,11 @@ public partial class ScriptItemViewModel : ViewModelBase
 
     private void NotifyTargetPropertiesChanged()
     {
+        if (IsMarch7th)
+        {
+            OnPropertyChanged(nameof(ShowMarch7thAccounts));
+            NotifyAccountValidation();
+        }
         OnPropertyChanged(nameof(DesktopTargetEnabled));
         OnPropertyChanged(nameof(IsMainDesktopSelected));
         OnPropertyChanged(nameof(IsChildSessionSelected));
