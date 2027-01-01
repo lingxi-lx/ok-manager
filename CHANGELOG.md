@@ -3,6 +3,13 @@
 Each release has a `## vX.Y.Z (YYYY-MM-DD)` section. The release workflow copies the section of the
 tagged version into the GitHub release notes, and OK-Manager shows it as the update notes.
 
+## v0.1.69 (2027-01-01)
+
+- Select one MuMu instance for the built-in March 7th Assistant. In the assistant, set `control_backend: adb` and enter the instance's ADB address in `adb_serial`. OK-Manager starts the instance and runs the task on the main desktop only if the live address matches. It leaves your configuration unchanged (#92).
+- Each task plan entry can now specify the main desktop, a Windows Child Session or one emulator instance. Entries without a selection follow the project card. An unavailable selection fails the entry instead of redirecting it (#139).
+- Log export now uses built-in ZIP compression and works on systems without `tar.exe` (#167).
+- After a failed local Git update, OK-Manager checks the checkout and its initialized submodules. If recovery cannot be verified or Python dependencies may have changed, the current queue skips tasks using that checkout. Other checkouts are unaffected (#161).
+
 ## v0.1.68 (2026-12-31)
 
 - Added OK-HBR for the Chinese PC version of Heaven Burns Red. Install or update it from GitHub or MirrorChyan. The queue defaults to one-click dailies.
